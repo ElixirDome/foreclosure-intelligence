@@ -81,11 +81,7 @@ def login(
             form_data.password,
              user.password_hash
         )
-    if not verify_password(form_data.password, user.password_hash):#When the email doesn't match a row, user is None, so user.password_hash crashes.
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid email or password"
-        )
+
 
     if not verify_password(
         form_data.password,

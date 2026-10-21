@@ -6,7 +6,7 @@ from app.models import (
 User,
 Property#required in >def require_property_owner
 )
-import jwt
+import jwt #jWT (JSON Web Token) is a compact, URL-safe means of representing claims to be transferred between two parties. The claims in a JWT are encoded as a JSON object that is used as the payload of a JSON Web Signature (JWS) structure or as the plaintext of a JSON Web Encryption (JWE) structure, enabling the claims to be digitally signed or integrity protected with a Message Authentication Code (MAC) and/or encrypted.
 from dotenv import load_dotenv
 from pwdlib import PasswordHash
 from datetime import datetime, timedelta, timezone
@@ -24,8 +24,12 @@ router = APIRouter()
 
 def get_current_user(
     token: str = Depends(oauth2_scheme),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db)#The = Depends(oauth2_scheme) and = Depends(get_db) parts are default values using FastAPI's Dependency Injection system. They do not mean the function calls these dependencies immediately when the function is defined. Instead, they instruct FastAPI to:
 ):
+# Extract the token from the incoming request (e.g., from the Authorization header) using the oauth2_scheme and pass it as the token argument.
+# Inject a database session by calling the get_db dependency function and passing the resulting session object as the db argument. 
+# This allows get_current_user to automatically receive the current user's token and a valid database connection without the calling endpoint having to manually provide them.
+
     print("CURRENT USER DB:", id(db))
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

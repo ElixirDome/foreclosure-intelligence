@@ -13,6 +13,7 @@ response.raise_for_status()
 
 output_path = "pnb_test_notice.pdf"
 
+#The with statement automatically handles closing the file when the block exits, including when an exception occurs.
 with open(output_path, "wb") as file:
     file.write(response.content)
 

@@ -94,13 +94,23 @@ def extract_pages_from_source(
             except Exception:
                 pass
 
-    # PDF bytes in memory
+    # PD    # PDF bytes in memory
     if isinstance(doc.content, (bytes, bytearray)) and doc.content:
         if "pdf" in mime or doc.content[:4] == b"%PDF":
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=True) as tmp:
-                tmp.write(doc.content)
-                tmp.flush()
-                return extract_pages_from_pdf(tmp.name)
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    suffix=".pdf",
+                    delete=False,
+                ) as tmp:
+                    tmp.write(doc.content)
+                    tmp_path = Path(tmp.name)
+
+                return extract_pages_from_pdf(tmp_path)
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+
         # Treat other binary as opaque — no text pages yet (OCR later)
         return []
 
