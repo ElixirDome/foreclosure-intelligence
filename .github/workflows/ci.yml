@@ -121,19 +121,43 @@ jobs:
       - name: Build and boot full stack
         run: docker compose up -d --build
 
-      - name: Verify API liveness, readiness, Alembic migration & Nginx SPA proxy
+      - name: Verify API liveness, readiness, worker, storage, Alembic & Nginx SPA proxy
         run: |
+          ready=0
           for i in $(seq 1 20); do
             if curl -fsS http://127.0.0.1/nginx-health && curl -fsS http://127.0.0.1/api/readyz; then
+              ready=1
               break
             fi
             sleep 3
           done
+          test "$ready" -eq 1
           curl -fsS http://127.0.0.1/api/healthz | grep -q '"status":"ok"'
           curl -fsS http://127.0.0.1/api/readyz | grep -q '"status":"ready"'
           curl -fsS http://127.0.0.1/ | grep -qi "<!doctype html"
           docker compose exec -T api alembic current
+          docker compose exec -T api alembic check
+          docker compose exec -T worker python - <<'PY'
+          from sqlalchemy import text
+          from app.database import SessionLocal
+          from app.ingestion.scheduler import _distributed_job_lock, _INCREMENTAL_LOCK_KEY
+
+          db = SessionLocal()
+          db.execute(text("SELECT 1"))
+          db.close()
+
+          with _distributed_job_lock(_INCREMENTAL_LOCK_KEY) as first:
+              assert first is True
+              with _distributed_job_lock(_INCREMENTAL_LOCK_KEY) as second:
+                  assert second is False
+          PY
+          docker compose exec -T worker sh -c "touch /app/data/documents/.ci_shared_probe"
+          docker compose exec -T api sh -c "test -f /app/data/documents/.ci_shared_probe && rm -f /app/data/documents/.ci_shared_probe"
           docker compose ps
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --tail=200
 
       - name: Tear down test containers and volumes
         if: always()

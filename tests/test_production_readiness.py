@@ -190,3 +190,55 @@ def test_worker_stale_run_recovery_and_overlap_lock(db, monkeypatch):
         assert first is True
         with scheduler._distributed_job_lock(999111) as second:
             assert second is False
+
+    # Conflicting run_incremental_ingestion calls skip cleanly when lock is held
+    called = []
+    monkeypatch.setattr(scheduler, "adapters_to_run", lambda _db: called.append(True) or [])
+    with scheduler._distributed_job_lock(scheduler._INCREMENTAL_LOCK_KEY) as locked:
+        assert locked is True
+        assert scheduler.run_incremental_ingestion() == []
+    assert called == []
+
+
+def test_restore_document_chunk_composite_index_migration_verifies_definition_and_preserves_downgrade(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    import sqlalchemy as sa
+
+    spec = importlib.util.spec_from_file_location(
+        "mig_66c1710f4924",
+        Path("alembic/versions/66c1710f4924_restore_document_chunk_composite_index.py"),
+    )
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+
+    eng = sa.create_engine("sqlite:///:memory:")
+    with eng.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE document_chunks (id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL)"))
+        conn.execute(sa.text("CREATE UNIQUE INDEX ix_document_chunks_document_id_chunk_index ON document_chunks (document_id, chunk_index)"))
+
+    created, dropped = [], []
+    monkeypatch.setattr(mig.op, "get_bind", lambda: eng.connect())
+    monkeypatch.setattr(mig.op, "create_index", lambda *a, **kw: created.append((a, kw)))
+    monkeypatch.setattr(mig.op, "drop_index", lambda *a, **kw: dropped.append((a, kw)))
+
+    # 1. Exact existing unique composite index -> no-op (no duplicate create, no drop)
+    mig.upgrade()
+    assert created == []
+    assert dropped == []
+
+    # 2. Downgrade preserves earlier migration's index
+    mig.downgrade()
+    assert dropped == []
+
+    # 3. Mismatched (non-unique) index -> dropped and recreated as unique composite
+    with eng.begin() as conn:
+        conn.execute(sa.text("DROP INDEX ix_document_chunks_document_id_chunk_index"))
+        conn.execute(sa.text("CREATE INDEX ix_document_chunks_document_id_chunk_index ON document_chunks (document_id)"))
+
+    mig.upgrade()
+    assert len(dropped) == 1
+    assert len(created) == 1
+    assert created[0][0] == ("ix_document_chunks_document_id_chunk_index", "document_chunks", ["document_id", "chunk_index"])
+    assert created[0][1]["unique"] is True
+    eng.dispose()

@@ -42,7 +42,6 @@ def upgrade() -> None:
             sa.Column('updated_at', sa.DateTime(), nullable=False, server_default=sa.func.now()),
             sa.ForeignKeyConstraint(['user_id'], ['users.id'], ),
             sa.PrimaryKeyConstraint('id'),
-            sa.UniqueConstraint('user_id')
         )
         op.create_index('ix_user_preferences_user_id', 'user_preferences', ['user_id'], unique=True)
 
