@@ -7,3 +7,5 @@ __pycache__/
 .idea/
 # Local database backups
 backups/
+/data/uploads/
+scratch/

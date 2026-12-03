@@ -1,3 +1,4 @@
+from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from app.dependencies import get_llm_provider
@@ -17,7 +18,7 @@ def _create_property(client, *, address="Test Property", **overrides):
         "bedrooms": 3,
         "bathrooms": 2,
         "area_sqft": 1500,
-        "auction_date": "2026-08-22",
+        "auction_date": (date.today() + timedelta(days=30)).isoformat(),
         "foreclosure_status": "active",
         "opening_bid": 60000,
         "property_type": "single_family",
@@ -61,6 +62,64 @@ def test_create_property(client):
     assert data["foreclosure_status"] == "active"
     assert data["opening_bid"] == 300000
     assert data["estimated_value"] is None
+
+
+def test_dashboard_combined_filters_and_pagination(client, db, monkeypatch):
+    monkeypatch.setattr("app.services.properties.get_current_ist_date", lambda: date(2026, 11, 20))
+    recent = datetime(2026, 11, 19, 18, 30, tzinfo=timezone.utc)  # Midnight in India.
+    before_today = recent - timedelta(seconds=1)
+
+    def listing(address, *, city="Malda", locality="Pirojpur", area=750, added=recent, kind="Residential"):
+        row = Property(
+            user_id=1, address=address, city=city, locality=locality,
+            area_sqft=area, property_type=kind, created_at=added,
+        )
+        db.add(row)
+        db.flush()
+        return row
+
+    residential = listing("Dwijendra Residency")
+    commercial = listing("Dwijendra Offices", area=800, kind="Commercial")
+    boundary = listing("Dwijendra Yesterday", added=before_today)
+    legacy = listing("Dwijendra Legacy")
+    legacy.created_at = None
+    listing("Dwijendra Far", city="Kolkata", locality="Salt Lake")
+    listing("Dwijendra Downtown", locality="English Bazar")
+    listing("Dwijendra Small", area=600)
+    listing("Unrelated address")
+    db.commit()
+
+    assert client.get("/properties/locations").json() == {"cities": ["Kolkata", "Malda"]}
+    assert client.get("/properties/locations", params={"city": "Malda"}).json() == {
+        "localities": ["English Bazar", "Pirojpur"],
+    }
+    params = {
+        "search": "Pirojpur Dwijendra", "inventory": "all", "city": "Malda",
+        "locality": "Pirojpur", "min_area": 750, "max_area": 800, "date_added": "today", "limit": 1,
+    }
+    first = client.get("/properties/", params=params).json()
+    second = client.get("/properties/", params={**params, "page": 2}).json()
+    assert first["total"] == second["total"] == first["pages"] == 2
+    assert [first["items"][0]["id"], second["items"][0]["id"]] == [residential.id, commercial.id]
+
+    for window in ("7", "30", "90"):
+        result = client.get("/properties/", params={**params, "limit": 20, "date_added": window}).json()
+        assert [row["id"] for row in result["items"]] == [residential.id, commercial.id, boundary.id]
+
+    del params["date_added"]
+    unbounded = client.get("/properties/", params={**params, "limit": 20, "search": "Dwijendra Pirojpur"}).json()
+    assert [row["id"] for row in unbounded["items"]] == [residential.id, commercial.id, boundary.id, legacy.id]
+    assert client.get("/properties/", params={"min_area": 800, "max_area": 750}).status_code == 422
+
+
+def test_new_listing_has_a_creation_timestamp(client, db):
+    before = datetime.now(timezone.utc)
+    response = _create_property(client)
+    assert response.status_code == 201
+    prop = db.get(Property, response.json()["id"])
+    created = prop.created_at
+    assert created is not None
+    assert before <= created.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
 
 
 def test_create_property_invalid_foreclosure_status(client):
@@ -195,3 +254,30 @@ def test_property_ai_analysis(client, fake_llm_provider):
     assert data["risks"] == ["Foreclosure risk"]
     assert data["due_diligence"] == ["Review foreclosure documents"]
     assert data["recommendation"] == "Investigate further."
+
+
+def test_dashboard_inventory_filters_apply_before_pagination(client, db):
+    from datetime import date
+    from app.models import Property
+
+    physical_open = Property(user_id=1, address="Open property", possession_type="Physical")
+    no_photos = Property(user_id=1, address="Open without photos", property_images=[])
+    old_sold = Property(
+        user_id=1, address="Sold property", foreclosure_status="sold",
+        auction_date=date(2020, 1, 1), property_images=["https://example.com/property.jpg"],
+    )
+    db.add_all([physical_open, no_photos, old_sold])
+    db.commit()
+
+    def fetch(**params):
+        response = client.get("/properties/", params={"limit": 1, **params})
+        assert response.status_code == 200
+        return response.json()
+
+    assert fetch(inventory="all")["total"] == 3
+    assert fetch(inventory="open")["total"] == 2
+    assert fetch(inventory="sold")["items"][0]["id"] == old_sold.id
+    assert fetch(inventory="open", physical_only=True)["items"][0]["id"] == physical_open.id
+    assert fetch(inventory="all", with_photos=True)["items"][0]["id"] == old_sold.id
+    assert fetch(inventory="all", property_ids=str(old_sold.id))["items"][0]["id"] == old_sold.id
+    assert fetch(inventory="all", property_ids="")["total"] == 0

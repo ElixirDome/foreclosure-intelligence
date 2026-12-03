@@ -1,0 +1,40 @@
+# Version control & local virtual environments
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Secrets & local environment files (never bake into images)
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+
+# IDE & local tooling
+.vscode
+.idea
+.refactor_backups
+
+# Local runtime data, backups, and scratch artifacts
+backups
+data
+scratch
+tmp
+evals/reports
+*.pdf
+*.sqlite
+*.db
+pnb_test_ocr.txt
+refactor_context.txt
+
+# Frontend build artifacts & dependencies (rebuilt cleanly in frontend stage)
+frontend/node_modules
+frontend/dist

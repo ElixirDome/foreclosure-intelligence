@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime
 from typing import Literal
@@ -171,5 +172,6 @@ def run_source(
 
     source.last_status = "queued"
     db.commit()
-    enqueue_connected_source(source_id, current_user.id)
+    if os.getenv("RUN_INPROCESS_SCHEDULER", "false").strip().lower() in {"1", "true", "yes"}:
+        enqueue_connected_source(source_id, current_user.id)
     return {"status": "queued", "source_id": source_id}

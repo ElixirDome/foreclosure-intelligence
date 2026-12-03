@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urljoin
 
@@ -15,6 +16,7 @@ from bs4 import BeautifulSoup
 
 from app.ingestion.base import SourceAdapter, SourceDocument
 from app.ingestion.source_security import safe_get
+from app.services.listing_sources import is_document_listing_url, verify_original_listing
 
 
 def _money(text: str, pattern: str | None) -> float | None:
@@ -66,6 +68,7 @@ class CustomHtmlSourceAdapter(SourceAdapter):
                             else self.listing_url
                         ),
                         "title": card.get_text(" ", strip=True)[:180],
+                        "link_label": link.get_text(" ", strip=True) if link else "",
                     }
                 )
             return items
@@ -79,6 +82,20 @@ class CustomHtmlSourceAdapter(SourceAdapter):
         opening_bid = _money(text, self.rules.get("opening_bid"))
         reserve = _money(text, self.rules.get("reserve"))
         emd = _money(text, self.rules.get("emd"))
+        property_ref = re.search(r"\b(?:bank\s+)?property\s+id\s*[:#]?\s*([\w-]+)", text, re.I)
+        auction_ref = re.search(r"\bauction\s+id\s*[:#]?\s*([\w-]+)", text, re.I)
+        property_id = property_ref[1] if property_ref else None
+        auction_id = auction_ref[1] if auction_ref else None
+        candidate = item.get("url")
+        extra = {"portalSearchUrl": self.listing_url}
+        if is_document_listing_url(candidate) and re.search(r"\b(?:auction\s+notice|sale\s+notice|notice\s+pdf)\b",
+                                                               item.get("link_label") or "", re.I):
+            extra["noticeUrl"] = candidate
+        verified = verify_original_listing(candidate, self.listing_url, property_id or auction_id or "")
+        if verified:
+            extra.update(verifiedListingUrl=verified, listingVerifiedAt=datetime.now(timezone.utc).isoformat())
+        else:
+            extra["verifiedListingUrl"] = None
         return {
             "address": (item.get("title") or text[:240] or "Unknown listing").strip(),
             "reserve_price": reserve,
@@ -87,12 +104,18 @@ class CustomHtmlSourceAdapter(SourceAdapter):
             # Keep the legacy price field aligned to an explicitly extracted
             # opening bid, never silently copy the reserve price into it.
             "price": opening_bid,
-            "source_url": item.get("url") or self.listing_url,
+            "property_unique_id": property_id,
+            "auction_id": auction_id,
+            "listing_url": verified,
+            "extra_data": extra,
+            "source_url": candidate or self.listing_url,
             "source_name": self.name,
         }
 
     def get_documents(self, item: Any) -> list[SourceDocument]:
         html = item.get("html") or ""
+        if is_document_listing_url(item.get("url")):
+            return []
         return [
             SourceDocument(
                 source_name=self.name,

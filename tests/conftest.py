@@ -52,33 +52,45 @@ def override_get_current_user():
 app.dependency_overrides[get_db] = override_get_db
 app.dependency_overrides[get_current_user] = override_get_current_user
 
-@pytest.fixture
-def client():
+@pytest.fixture(autouse=True)
+def clean_db():
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
+    from app.services.cache import cache
+    cache.clear()
+
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
 
-    db = TestingSessionLocal()
-
+    session = TestingSessionLocal()
     test_user = User(
         id=1,
         email="test@example.com",
         password_hash="test-hash",
         role="user",
     )
+    session.add(test_user)
+    session.commit()
+    session.close()
 
-    db.add(test_user)
-    db.commit()
-    db.close()
+    yield
 
+    Base.metadata.drop_all(bind=test_engine)
+    cache.clear()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
+
+@pytest.fixture
+def db():
+    session = TestingSessionLocal()
+    yield session
+    session.close()
+
+@pytest.fixture
+def client():
     with TestClient(app) as client:
         yield client
 
 @pytest.fixture
 def fake_llm_provider():
-    return FakeLLMProvider()        
-
-@pytest.fixture
-def db():
-    db = TestingSessionLocal()
-    yield db
-    db.close()
+    return FakeLLMProvider()

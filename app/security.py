@@ -1,3 +1,4 @@
+import logging
 import os
 from sqlalchemy.orm import Session
 
@@ -30,7 +31,7 @@ def get_current_user(
 # Inject a database session by calling the get_db dependency function and passing the resulting session object as the db argument. 
 # This allows get_current_user to automatically receive the current user's token and a valid database connection without the calling endpoint having to manually provide them.
 
-    print("CURRENT USER DB:", id(db))
+    logging.getLogger(__name__).debug("CURRENT USER DB: %s", id(db))
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -138,7 +139,7 @@ def require_property_owner(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    print("OWNER DB:", id(db))
+    logging.getLogger(__name__).debug("OWNER DB: %s", id(db))
     property = (
         db.query(Property)
         .filter(Property.id == property_id)

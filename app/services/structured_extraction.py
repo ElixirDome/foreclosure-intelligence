@@ -11,6 +11,7 @@ Every extracted field can carry source chunk / page / quote.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,7 +22,6 @@ from app.models import Document, DocumentChunk
 from app.schemas import ExtractedProperty
 from app.services.retrieval import RetrievedChunk, retrieve
 from app.services.validation import (
-    parse_money_token,
     validate_extraction,
 )
 
@@ -47,20 +47,19 @@ class StructuredExtractionResult:
     method: str = "regex"
 
 
-_RESERVE_PATTERNS = [
-    re.compile(
-        r"reserve\s*price[^0-9]{0,40}([\d,.]+)\s*(lakh|lac|lacs|lakhs)?",
+_AMOUNT = (
+    r"[ \t]*[:=-]?[ \t]*(?:(?:Rs\.?|INR|₹)[ \t]*)?"
+    r"([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?![0-9.,/])"
+    r"(?:[ \t]*(crores?|cr\.?|lakhs?|lacs?))?\b"
+)
+_MONEY_PATTERNS = {
+    "reserve_price": re.compile(r"\breserve[ \t]+price" + _AMOUNT, re.IGNORECASE),
+    "opening_bid": re.compile(
+        r"\b(?:start(?:ing)?[ \t]+price(?:[ \t]+in[ \t]+inr)?|opening[ \t]+bid)" + _AMOUNT,
         re.IGNORECASE,
     ),
-    re.compile(
-        r"start\s*price(?:\s*in\s*inr)?[^0-9]{0,20}([\d,.]+)\s*(lakh|lac|lacs|lakhs)?",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"opening\s*bid[^0-9]{0,20}([\d,.]+)\s*(lakh|lac|lacs|lakhs)?",
-        re.IGNORECASE,
-    ),
-]
+}
+
 
 _AREA_PATTERNS = [
     re.compile(
@@ -93,19 +92,6 @@ def _sqm_to_sqft(value: float) -> float:
     return value * 10.7639
 
 
-def _match_money(text: str) -> tuple[float | None, str | None]:
-    for pattern in _RESERVE_PATTERNS:
-        m = pattern.search(text)
-        if not m:
-            continue
-        raw = m.group(1)
-        unit = m.group(2) if m.lastindex and m.lastindex >= 2 else None
-        token = f"{raw} {unit or ''}".strip()
-        amount = parse_money_token(token)
-        return amount, m.group(0)
-    return None, None
-
-
 def _match_area(text: str) -> tuple[float | None, str | None]:
     for pattern in _AREA_PATTERNS:
         m = pattern.search(text)
@@ -130,15 +116,23 @@ def extract_from_text(
     evidence: list[FieldEvidence] = []
     data: dict[str, Any] = {}
 
-    money, money_src = _match_money(text)
-    if money is not None:
-        data["opening_bid"] = money
+    for field, pattern in _MONEY_PATTERNS.items():
+        match = pattern.search(text)
+        if not match:
+            continue
+        raw, unit = match.groups()
+        amount = float(raw.replace(",", ""))
+        if unit:
+            amount = round(amount * (10_000_000 if unit.lower().startswith("cr") else 100_000), 2)
+        if not math.isfinite(amount) or amount <= 0:
+            continue
+        data[field] = amount
         evidence.append(
             FieldEvidence(
-                field="opening_bid",
-                value=str(money),
+                field=field,
+                value=str(amount),
                 page_number=page_number,
-                source_text=money_src,
+                source_text=match.group(0),
                 document_id=document_id,
                 document_chunk_id=document_chunk_id,
                 extraction_method=method,
@@ -218,24 +212,26 @@ def extract_from_text(
             break
 
     if "address" not in data:
-        # Fallback: first non-trivial line
-        for line in text.splitlines():
-            line = line.strip()
-            if len(line) > 20 and not line.lower().startswith("sale notice"):
-                data["address"] = line[:240]
-                evidence.append(
-                    FieldEvidence(
-                        field="address",
-                        value=data["address"],
-                        page_number=page_number,
-                        source_text=line[:240],
-                        document_id=document_id,
-                        document_chunk_id=document_chunk_id,
-                        extraction_method=method,
-                        confidence=0.4,
-                    )
+        address_match = re.search(
+            r"^\s*(?:property\s+address|address\s+of\s+(?:the\s+)?property)\s*[:=-]\s*([^\n]{10,240})",
+            text,
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if address_match:
+            address = address_match.group(1).strip()
+            data["address"] = address
+            evidence.append(
+                FieldEvidence(
+                    field="address",
+                    value=address,
+                    page_number=page_number,
+                    source_text=address_match.group(0),
+                    document_id=document_id,
+                    document_chunk_id=document_chunk_id,
+                    extraction_method=method,
+                    confidence=0.7,
                 )
-                break
+            )
 
     evidence_map = {e.field: e.source_text for e in evidence}
     validation = validate_extraction(data, evidence_by_field=evidence_map)
@@ -245,6 +241,7 @@ def extract_from_text(
         address=data.get("address"),
         area_sqft=data.get("area_sqft"),
         survey_number=data.get("survey_number"),
+        reserve_price=data.get("reserve_price"),
         opening_bid=data.get("opening_bid"),
         property_type=data.get("property_type"),
         city=data.get("city"),
@@ -284,7 +281,7 @@ def extract_from_chunks(
             document_chunk_id=chunk_id,
             page_number=page,
         )
-        if result.property.address or result.property.opening_bid:
+        if any((result.property.address, result.property.opening_bid, result.property.reserve_price, result.property.area_sqft)):
             results.append(result)
     return results
 

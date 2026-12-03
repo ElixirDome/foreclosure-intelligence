@@ -1,11 +1,38 @@
-fastapi>=0.110
-uvicorn[standard]>=0.27
-sqlalchemy>=2.0
-alembic>=1.13
-pydantic>=2.0
-python-dotenv>=1.0
-requests>=2.31
-beautifulsoup4>=4.12
-pypdf>=4.0
-pytest>=8.0
-psycopg2-binary>=2.9
+# Core Web & API Framework
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+gunicorn>=22.0.0,<24.0.0
+pydantic>=2.7.0,<3.0.0
+pydantic-settings>=2.2.0,<3.0.0
+email-validator>=2.1.0,<3.0.0
+python-multipart>=0.0.9,<1.0.0
+
+# Database & Migrations (psycopg v3 matches postgresql+psycopg:// URLs)
+SQLAlchemy>=2.0.30,<2.1.0
+alembic>=1.13.0,<2.0.0
+psycopg[binary]>=3.2.0,<4.0.0
+
+# Security, Hashing & Authentication
+pwdlib[argon2]>=0.2.0,<1.0.0
+argon2-cffi>=23.1.0,<26.0.0
+PyJWT>=2.8.0,<3.0.0
+
+# Network & Asynchronous I/O
+requests>=2.31.0,<3.0.0
+httpx>=0.27.0,<1.0.0
+
+# Scheduling, Ingestion & Parsing
+APScheduler>=3.10.0,<4.0.0
+python-dotenv>=1.0.0,<2.0.0
+beautifulsoup4>=4.12.0,<5.0.0
+pypdf>=5.0.0,<7.0.0
+tzdata>=2024.1
+
+# AI & LLM Providers (Ollama + Gemini + OpenAI-compatible external endpoints)
+ollama>=0.3.0,<1.0.0
+openai>=1.50.0,<4.0.0
+
+# OCR & Image Processing (Requires poppler-utils and tesseract-ocr system binaries)
+pillow>=10.0.0,<13.0.0
+pytesseract>=0.3.10,<1.0.0
+pdf2image>=1.17.0,<2.0.0

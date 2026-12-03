@@ -23,7 +23,10 @@ def create_property_key(
     property_type: str | None,
     survey_number: str | None = None,
 ) -> str:
-
+    """
+    Build a stable canonical deduplication key independent of mutable area basis
+    (Plinth vs Super Area), preventing duplicate rows when re-ingesting the same unit.
+    """
     normalized_address = normalize_address(address)
 
     normalized_type = (
@@ -38,15 +41,8 @@ def create_property_key(
         else ""
     )
 
-    normalized_area = (
-        str(int(area_sqft))
-        if area_sqft is not None
-        else ""
-    )
-
     return (
         f"{normalized_address}|"
-        f"{normalized_area}|"
         f"{normalized_type}|"
         f"{normalized_survey}"
     )

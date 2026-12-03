@@ -4,7 +4,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from app.database import Base
-from datetime import date, datetime  
+from datetime import date, datetime, timezone
 
 #SQLAlchemy model Represents the database.
 #Python class that represents one table in your database. Each class attribute maps to one column. It's the bridge that lets you write Python code instead of raw SQL strings to interact with the database.
@@ -32,6 +32,9 @@ class Property(Base):
     )
 
     address: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True,
+    )
 
     city: Mapped[str | None] = mapped_column(
         String,
@@ -106,12 +109,85 @@ class Property(Base):
         index=True,
     )
 
+    increment_amount: Mapped[float | None] = mapped_column(
+        Numeric,
+        nullable=True,
+    )
+
+    auction_start: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+    )
+
+    auction_end: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+    )
+
+    possession_type: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    property_sub_type: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    district: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    state: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    pincode: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    bank_name: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    branch_name: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    raw_status: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+
+    extra_data: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    property_unique_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    auction_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    property_images: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    inspection_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    inspection_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    emd_deadline: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    listing_url: Mapped[str | None] = mapped_column(String, nullable=True)
+
 
 class User(Base):
     __tablename__ = "users"
 
     properties: Mapped[list["Property"]] = relationship(
-    back_populates="user"
+        back_populates="user"
+    )
+    preference: Mapped["UserPreference | None"] = relationship(
+        "UserPreference",
+        back_populates="user",
+        uselist=False,
     )
     id: Mapped[int] = mapped_column(
         Integer,
@@ -135,6 +211,37 @@ class User(Base):
         default="user",
         nullable=False
     )
+
+
+class UserPreference(Base):
+    __tablename__ = "user_preferences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+    state: Mapped[str | None] = mapped_column(String, nullable=True)
+    district: Mapped[str | None] = mapped_column(String, nullable=True)
+    city: Mapped[str | None] = mapped_column(String, nullable=True)
+    locality: Mapped[str | None] = mapped_column(String, nullable=True)
+    property_types: Mapped[list | None] = mapped_column(JSON, default=list)
+    min_reserve_price: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    max_reserve_price: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    preferred_banks: Mapped[list | None] = mapped_column(JSON, default=list)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )
+
+    user: Mapped["User"] = relationship("User", back_populates="preference")
+
 
 class IngestionRun(Base):
     __tablename__ = "ingestion_runs"
@@ -189,7 +296,9 @@ class Document(Base):
 
     # Full normalized text after extraction/OCR. Used for chunking and
     # keyword retrieval before vector search exists.
-    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Deferred by default so large PDF texts are not pulled into memory
+    # on general joins and queries (prevents PostgreSQL printtup OutOfMemory).
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
 
     content_hash: Mapped[str | None] = mapped_column(
         String,
@@ -450,4 +559,26 @@ class Evidence(Base):
     confidence: Mapped[float | None] = mapped_column(
         Numeric,
         nullable=True,
-    )    
+    )
+
+
+class AuditLog(Base):
+    """
+    Enterprise audit trail for sensitive administrative operations,
+    data lifecycle mutations, and security events.
+    """
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    resource_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.utcnow,
+        nullable=False,
+    )
+
+    user: Mapped["User | None"] = relationship("User")

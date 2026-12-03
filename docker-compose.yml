@@ -1,0 +1,130 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-foreclosure_db}
+      POSTGRES_USER: ${POSTGRES_USER:-foreclosure}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-foreclosure} -d $${POSTGRES_DB:-foreclosure_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    mem_limit: 1g
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: foreclosure-backend:${APP_VERSION:-latest}
+    restart: "no"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-foreclosure}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-foreclosure_db}
+      AUTO_CREATE_TABLES: "false"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: foreclosure-backend:${APP_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-foreclosure}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-foreclosure_db}
+      DOCUMENT_STORAGE_DIR: /app/data/documents
+      AUTO_CREATE_TABLES: "false"
+      RUN_INPROCESS_SCHEDULER: "false"
+      LIVE_EVENTS_PG_NOTIFY: "true"
+    volumes:
+      - documents_data:/app/data/documents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/readyz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    mem_limit: 1536m
+    cpus: "1.5"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: foreclosure-backend:${APP_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-foreclosure}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-foreclosure_db}
+      DOCUMENT_STORAGE_DIR: /app/data/documents
+      AUTO_CREATE_TABLES: "false"
+      LIVE_EVENTS_PG_NOTIFY: "true"
+      OMP_THREAD_LIMIT: ${OCR_TESSERACT_THREADS:-1}
+    command: ["python", "-m", "app.worker"]
+    volumes:
+      - documents_data:/app/data/documents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "from sqlalchemy import text; from app.database import SessionLocal; db = SessionLocal(); db.execute(text('SELECT 1')); db.close()",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    mem_limit: 2g
+    cpus: "1.5"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    image: foreclosure-frontend:${APP_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_BIND_IP:-0.0.0.0}:${HTTP_PORT:-80}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/nginx-health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    cpus: "0.5"
+
+volumes:
+  postgres_data:
+  documents_data:

@@ -11,15 +11,35 @@ always run through the universal ingest layer so chunks exist even
 when property parsing is incomplete or fails later.
 """
 
+from concurrent.futures import CancelledError
 from datetime import datetime, timezone
-import traceback
+import logging
 
 from sqlalchemy.orm import Session
 
 from app.ingestion.base import SourceAdapter
-from app.ingestion.document_ingest import ingest_documents
+from app.ingestion.cancellation import check_ingestion_cancelled
+from app.ingestion.document_ingest import ingest_document, ingest_documents
 from app.ingestion.save import save_ingested_properties
-from app.models import IngestionRun
+from app.models import Document, IngestionRun, Property, PropertyDocument
+
+
+logger = logging.getLogger(__name__)
+
+
+def _finish_run_after_error(db: Session, run: IngestionRun, error: Exception) -> dict:
+    db.rollback()
+    run_id, source = run.id, run.source_name
+    cancelled = isinstance(error, CancelledError)
+    if cancelled:
+        logger.info("Cancelled ingestion run %s (%s)", run_id, source)
+    else:
+        logger.exception("Ingestion run %s (%s) failed", run_id, source)
+    run.finished_at = datetime.now(timezone.utc)
+    run.status = "cancelled" if cancelled else "failed"
+    run.error_message = str(error)
+    db.commit()
+    return {"cancelled": True} if cancelled else {"error": str(error)}
 
 
 def run_document_ingestion(
@@ -43,15 +63,17 @@ def run_document_ingestion(
     db.refresh(ingestion_run)
 
     try:
+        check_ingestion_cancelled()
         raw_items = adapter.fetch()
         all_docs = []
 
         for item in raw_items:
+            check_ingestion_cancelled()
             docs = adapter.get_documents(item) or []
             all_docs.extend(docs)
 
         results = ingest_documents(db, all_docs)
-        db.commit()
+        check_ingestion_cancelled()
 
         created = sum(1 for r in results if r["created"])
         chunks = sum(r["chunk_count"] for r in results)
@@ -73,16 +95,12 @@ def run_document_ingestion(
         }
 
     except Exception as exc:
-        traceback.print_exc()
-        ingestion_run.finished_at = datetime.now(timezone.utc)
-        ingestion_run.status = "failed"
-        ingestion_run.error_message = str(exc)
-        db.commit()
+        outcome = _finish_run_after_error(db, ingestion_run, exc)
         return {
             "ingestion_run_id": ingestion_run.id,
             "documents_found": 0,
             "documents_created": 0,
-            "error": str(exc),
+            **outcome,
         }
 
 
@@ -109,16 +127,32 @@ def run_ingestion(
     db.refresh(ingestion_run)
 
     try:
+        check_ingestion_cancelled()
         raw_items = adapter.fetch()
 
         extracted_items = []
 
         for item in raw_items:
+            check_ingestion_cancelled()
+            reviewed_hash = getattr(adapter, "reviewed_notice_hash", None)
+            notice_hash = reviewed_hash(item) if reviewed_hash else None
+            if notice_hash and (
+                db.query(Document.id)
+                .join(PropertyDocument, PropertyDocument.document_id == Document.id)
+                .join(Property, Property.id == PropertyDocument.property_id)
+                .filter((Document.content_hash == notice_hash) |
+                        (Property.extra_data["reviewed_notice_content_hash"].as_string() == notice_hash),
+                        Property.extra_data["reviewed_schedule_complete"].as_boolean().is_(True))
+                .first()
+            ):
+                continue
+
             extracted = adapter.extract(item)
 
             if extracted is None:
-                # Still allow document-only items to be ingested
-                # via run_document_ingestion; skip property path.
+                if isinstance(item, dict) and item.get("needs_schedule_review"):
+                    for document in adapter.get_documents(item):
+                        ingest_document(db, document, pages=item.get("pages"))
                 continue
 
             documents = adapter.get_documents(item)
@@ -156,6 +190,7 @@ def run_ingestion(
                     "pages": pages,
                 })
 
+        check_ingestion_cancelled()
         save_result = save_ingested_properties(
             db=db,
             properties=extracted_items,
@@ -178,20 +213,12 @@ def run_ingestion(
         }
 
     except Exception as exc:
-
-        traceback.print_exc()
-
-        ingestion_run.finished_at = datetime.now(timezone.utc)
-        ingestion_run.status = "failed"
-        ingestion_run.error_message = str(exc)
-
-        db.commit()
-
+        outcome = _finish_run_after_error(db, ingestion_run, exc)
         return {
             "ingestion_run_id": ingestion_run.id,
             "items_found": 0,
             "items_extracted": 0,
             "saved": [],
             "skipped": [],
-            "error": str(exc),
+            **outcome,
         }

@@ -1,8 +1,29 @@
+import logging
+import math
 import re
 from datetime import datetime
 from dataclasses import dataclass
 
 from app.schemas import ExtractedProperty
+
+
+logger = logging.getLogger(__name__)
+_DECIMAL_AMOUNT = re.compile(
+    r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})"
+    r"(?:\.[0-9]+)?|\.[0-9]+"
+)
+
+
+def _parse_lot_decimal(match: re.Match | None, field: str, lot: str) -> float | None:
+    if match is None:
+        return None
+    token = match.group(1)
+    if _DECIMAL_AMOUNT.fullmatch(token):
+        value = float(token.replace(",", ""))
+        if math.isfinite(value):
+            return value
+    logger.warning("Ignoring invalid %s for lot %s: %r", field, lot, token)
+    return None
 
 
 @dataclass
@@ -222,25 +243,25 @@ def extract_properties_from_pages(
         )
 
         opening_bid_match = re.search(
-            r"Start Price in INR\s*-\s*([\d.]+)",
+            r"Start Price in INR\s*-[^\S\r\n]*([\d.,]+)(?=$|[^\w.,])",
             section,
             re.IGNORECASE,
         )
 
         pre_bid_emd_match = re.search(
-            r"PRE BID EMD:\s*([\d.]+)",
+            r"PRE BID EMD:[^\S\r\n]*([\d.,]+)(?=$|[^\w.,])",
             section,
             re.IGNORECASE,
         )
 
         increment_match = re.search(
-            r"Minimum\s+Increment:\s*([\d.]+)",
+            r"Minimum\s+Increment:[^\S\r\n]*([\d.,]+)(?=$|[^\w.,])",
             section,
             re.IGNORECASE,
         )
 
         post_emd_match = re.search(
-            r"Post Bid EMD %\s*-\s*([\d.]+)",
+            r"Post Bid EMD %\s*-[^\S\r\n]*([\d.,]+)(?=$|[^\w.,])",
             section,
             re.IGNORECASE,
         )
@@ -364,29 +385,10 @@ def extract_properties_from_pages(
             else None
         )
 
-        opening_bid = (
-            float(opening_bid_match.group(1))
-            if opening_bid_match
-            else None
-        )
-
-        pre_bid_emd = (
-            float(pre_bid_emd_match.group(1))
-            if pre_bid_emd_match
-            else None
-        )
-
-        minimum_increment = (
-            float(increment_match.group(1))
-            if increment_match
-            else None
-        )
-
-        post_bid_emd_percent = (
-            float(post_emd_match.group(1))
-            if post_emd_match
-            else None
-        )
+        opening_bid = _parse_lot_decimal(opening_bid_match, "opening bid", document_number)
+        pre_bid_emd = _parse_lot_decimal(pre_bid_emd_match, "pre-bid EMD", document_number)
+        minimum_increment = _parse_lot_decimal(increment_match, "minimum increment", document_number)
+        post_bid_emd_percent = _parse_lot_decimal(post_emd_match, "post-bid EMD percentage", document_number)
 
         property_data = ExtractedProperty(
             lot_number=document_number,

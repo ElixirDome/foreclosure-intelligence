@@ -4,6 +4,7 @@ from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
+from app.config import get_document_storage_dir
 from app.services.property_classifier import is_residential_property
 from app.ingestion.base import SourceAdapter
 from app.services.pnb_extraction import extract_pnb_property
@@ -160,17 +161,12 @@ class PNBSourceAdapter(SourceAdapter):
                 )
                 continue
 
-            temp_file = tempfile.NamedTemporaryFile(
-                suffix=".pdf",
-                delete=False,
-            )
-
-            temp_file.write(pdf_bytes)
-            temp_file.close()
-
-            pdf_path = Path(
-                temp_file.name
-            )
+            pnb_dir = get_document_storage_dir() / "pnb"
+            pnb_dir.mkdir(parents=True, exist_ok=True)
+            pdf_hash = compute_content_hash(pdf_bytes)
+            pdf_path = pnb_dir / f"{pdf_hash}.pdf"
+            if not pdf_path.exists():
+                pdf_path.write_bytes(pdf_bytes)
 
             print(f"  Downloaded: {len(pdf_bytes)} bytes")
             print(f"  PDF path: {pdf_path}")
@@ -230,6 +226,9 @@ class PNBSourceAdapter(SourceAdapter):
                 "source_url": item["source_url"],
                 "document_type": "auction_notice",
                 "title": item["title"],
+                "filename": item["pdf_path"].name,
+                "mime_type": "application/pdf",
+                "storage_path": str(item["pdf_path"].resolve()),
                 "content": item["pdf_path"].read_bytes(),
             }
         ]
